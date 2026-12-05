@@ -1,11 +1,13 @@
 import { Chess } from '/vendor/chess.js';
+import { ChessScene } from './chess3d.js';
+let chessScene=null,previewChess=null;
 const $=id=>document.getElementById(id),canvas=$('scene'),ctx=canvas.getContext('2d');
 let W=0,H=0,dpr=1;function resize(){dpr=Math.min(devicePixelRatio,2);W=innerWidth;H=innerHeight;canvas.width=W*dpr;canvas.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0)}addEventListener('resize',resize);resize();
-const keys=new Set();let phase='menu',mode='demo',round=1,player=0,times=[],results=[],winner=0,chess=new Chess(),chessLeft=10,selected=null,legal=[],promotion='q',last=performance.now(),paused=false,gamepad=null,buttonHeld=false;
-let race={z:0,x:0,speed:0,time:0,nitro:0,boost:0,hit:0,countdown:3,finished:false},trackSeed=1,objects=[],notice='',noticeUntil=0,ws,board={tl:0,tr:0,bl:0,br:0,at:-Infinity,baseline:0},calibrated=false;
+const keys=new Set();let phase='menu',mode='demo',round=1,player=0,times=[],results=[],winner=0,chess=new Chess(),chessLeft=10,selected=null,legal=[],promotion='q',last=performance.now(),paused=false,gamepad=null;
+let race={z:0,x:0,speed:0,time:0,boost:0,hit:0,countdown:3,finished:false},trackSeed=1,objects=[],notice='',noticeUntil=0,ws,board={tl:0,tr:0,bl:0,br:0,at:-Infinity,baseline:0},calibrated=false;
 const SPEED_MULTIPLIER=20;
 const LENGTH=18000*SPEED_MULTIPLIER,MAXTIME=60,SEG=90,DRAW=190;
-const CRUISE_SPEED=360*SPEED_MULTIPLIER,BOOST_SPEED=530*SPEED_MULTIPLIER;
+const CRUISE_SPEED=360*SPEED_MULTIPLIER,BOOST_SPEED=CRUISE_SPEED*1.5;
 const CAR_HALF_WIDTH=.18,CAR_HALF_LENGTH=100,CAR_GROUND_Y=.82;
 // Footprints share the dimensions used by the renderer; light/glow never collides.
 const FOOTPRINTS={
@@ -47,27 +49,95 @@ makeTrack(35);
 function curve(z){return Math.sin(z/(2600*6)+trackSeed)*1.05+Math.sin(z/(1100*6)+trackSeed*.2)*.32}
 function show(html,cls=''){const p=$('panel');p.className='panel '+cls;p.innerHTML=html;p.hidden=false;}
 function msg(s,d=1.5){notice=s;noticeUntil=performance.now()+d*1000}
-function menu(){phase='menu';$('raceHud').hidden=true;show(`<span class="tag">STREET RACING × SPEED CHESS</span><h1>FAST LANES.<br><em>SHARP MOVES.</em></h1><p>Erst Vollgas. Dann der beste Zug.<br>Zwei Spieler, Nitro-Speedpakete und zehn Sekunden,<br>um das Rennen auf dem Schachbrett zu entscheiden.</p><div class="actions"><button class="primary" id="start">DUELL STARTEN</button><button class="secondary" id="help">SO SPIELT IHR</button></div><label class="mode">Steuerung <select id="mode"><option value="demo">Tastatur-Demo</option><option value="hardware">Pro Controller + Balance Board</option></select></label><div class="rule-strip"><div><b>01:00</b>pro Strecke</div><div><b>10 SEK.</b>pro Schachzug</div><div><b>2 SPIELER</b>ein Schachmatt</div></div>`);$('mode').value=mode;$('mode').onchange=e=>{mode=e.target.value;updateStatus()};$('start').onclick=()=>{round=1;player=0;times=[];results=[];chess=new Chess();handoff()};$('help').onclick=help;}
-function help(){show(`<div class="card"><span class="eyebrow">DIE SPIELREGELN</span><h2>Fahren. Denken. Wiederholen.</h2><div class="help"><p><b>1 · Zeitfahren:</b> Beide fahren nacheinander allein. Jede Fahrt bekommt eine neue Strecke mit gleicher Länge. Ziel: unter 1 Minute. Wer das Ziel verfehlt, wird nach zurückgelegter Distanz gewertet.</p><p><b>2 · Rennsieg:</b> Die bessere Zeit gewinnt den nächsten Zug. Bei Gleichstand gibt es ein neues Rennpaar.</p><p><b>3 · Schach:</b> Weiß und Schwarz wechseln regelkonform. Der Rennsieger steuert die aktuell am Zug befindliche Farbe. Wähle Figur und Zielfeld innerhalb von 10 Sekunden. Zeitüberschreitung verliert das gesamte Duell. Wer mattsetzt, gewinnt. Remis beendet das Duell unentschieden.</p><p><b>Pro Controller:</b> Linker Stick lenkt, physische A-Taste zündet Nitro. Das Board steuert ausschließlich den Antrieb durch Vorlehnen. Neutralstellung vor jeder Fahrt kalibrieren.</p><p><b>Demo:</b> W / ↑ Gas · A/D oder ←/→ Lenken · Leertaste Nitro · Esc Pause. Speedpakete füllen deinen Nitro-Vorrat (maximal 3). A oder Leertaste zündet eine Ladung für 4 Sekunden Extratempo mit Auspuffflammen.</p></div><button class="primary" id="back">VERSTANDEN</button></div>`,'center');$('back').onclick=menu;}
-function handoff(){if(mode==='hardware')calibrated=false;phase='handoff';$('raceHud').hidden=true;const ready=mode==='demo'||(calibrated&&performance.now()-board.at<1200&&!!getPad());show(`<div class="card"><span class="eyebrow">RENNPAAR ${String(round).padStart(2,'0')} · SOLO-ZEITFAHREN</span><h1>SPIELER <em>${player+1}</em></h1><p>Deine neue Strecke: <b>${themes[(round-1)%themes.length].name}</b>.<br>Vollgas durch die Nacht. Enge Kurven. Kein Platz für Fehler.</p>${player===1?`<p>Spieler 1: ${formatResult(results[0])}</p>`:''}${mode==='hardware'?`<p id="readyStatus">${ready?'Hardware bereit.':'Board-Daten und Pro Controller erforderlich.'}</p><div class="actions"><button class="secondary" id="calibrate">NEUTRALSTELLUNG KALIBRIEREN</button></div>`:''}<div class="actions"><button class="primary" id="go">RENNEN STARTEN</button><button class="secondary" id="back">ZUM MENÜ</button></div><p class="help">${mode==='demo'?'Tastatur-Demo · W / ↑ Gas · A/D Lenken · Leertaste Nitro':'Hardwaremodus · Board: Antrieb · Stick: Lenkung · A: Nitro'}</p></div>`,'center');$('go').onclick=()=>{if(mode==='hardware'&&(!calibrated||performance.now()-board.at>1200||!getPad())){if($('readyStatus'))$('readyStatus').textContent='Bitte Board verbinden, neutral kalibrieren und eine Controller-Taste drücken.';return}startRace()};$('back').onclick=menu;if($('calibrate'))$('calibrate').onclick=()=>{const total=board.tl+board.tr+board.bl+board.br;if(performance.now()-board.at>1200||total<5){$('readyStatus').textContent='Keine belastbaren Board-Daten vorhanden. Stelle dich auf das verbundene Board.';return}board.baseline=(board.tl+board.tr)/total;calibrated=true;$('readyStatus').textContent='Neutralstellung gespeichert. Zum Beschleunigen nach vorne lehnen.';};}
-function startRace(){makeTrack(round*137+player*53);race={z:0,x:0,speed:0,time:0,nitro:0,boost:0,hit:0,countdown:3,finished:false};phase='race';paused=false;$('panel').hidden=true;$('raceHud').hidden=false;$('timer').textContent='00:00.00';$('speed').innerHTML='0<small> KM/H</small>';$('progressFill').style.width='0%';$('item').textContent='NITRO 0 / 3';$('effect').textContent='';$('trackLabel').textContent=`${theme.name} / RENNPAAR ${round}`;$('playerLabel').textContent=`SPIELER ${player+1}`;audioStart();}
+function menu(){phase='menu';$('raceHud').hidden=true;show(`<span class="tag">STREET RACING × SPEED CHESS</span><h1>FAST LANES.<br><em>SHARP MOVES.</em></h1><p>Erst Vollgas. Dann der beste Zug.<br>Zwei Spieler, Nitro-Speedpakete und zehn Sekunden,<br>um das Rennen auf dem Schachbrett zu entscheiden.</p><div class="actions"><button class="primary" id="start">DUELL STARTEN</button><button class="secondary" id="help">SO SPIELT IHR</button><button class="secondary" id="previewChess">3D-BRETT ANSEHEN</button></div><label class="mode">Steuerung <select id="mode"><option value="demo">Tastatur-Demo</option><option value="hardware">Pro Controller + Balance Board</option></select></label><div class="rule-strip"><div><b>01:00</b>pro Strecke</div><div><b>10 SEK.</b>pro Schachzug</div><div><b>2 SPIELER</b>ein Schachmatt</div></div>`);$('mode').value=mode;$('mode').onchange=e=>{mode=e.target.value;updateStatus()};$('start').onclick=()=>{round=1;player=0;times=[];results=[];chess=new Chess();handoff()};$('help').onclick=help;$('previewChess').onclick=()=>{previewChess=new Chess();phase='chess-preview';drawChess()};}
+function help(){show(`<div class="card"><span class="eyebrow">DIE SPIELREGELN</span><h2>Fahren. Denken. Wiederholen.</h2><div class="help"><p><b>1 · Zeitfahren:</b> Beide fahren nacheinander allein. Jede Fahrt bekommt eine neue Strecke mit gleicher Länge. Ziel: unter 1 Minute. Wer das Ziel verfehlt, wird nach zurückgelegter Distanz gewertet.</p><p><b>2 · Rennsieg:</b> Die bessere Zeit gewinnt den nächsten Zug. Bei Gleichstand gibt es ein neues Rennpaar.</p><p><b>3 · Schach:</b> Weiß und Schwarz wechseln regelkonform. Der Rennsieger steuert die aktuell am Zug befindliche Farbe. Wähle Figur und Zielfeld innerhalb von 10 Sekunden. Zeitüberschreitung verliert das gesamte Duell. Wer mattsetzt, gewinnt. Remis beendet das Duell unentschieden.</p><p><b>Pro Controller:</b> Linker Stick lenkt, Nitro aktiviert sich beim Einsammeln automatisch. Das Board steuert ausschließlich den Antrieb durch Vorlehnen. Neutralstellung vor jeder Fahrt kalibrieren.</p><p><b>Demo:</b> W / ↑ Gas · A/D oder ←/→ Lenken · Esc Pause. Jedes Speedpaket gibt sofort 3 Sekunden lang 50 % mehr Tempo mit Auspuffflammen. Ein weiteres Paket startet die 3 Sekunden neu.</p></div><button class="primary" id="back">VERSTANDEN</button></div>`,'center');$('back').onclick=menu;}
+function handoff(){if(mode==='hardware')calibrated=false;phase='handoff';$('raceHud').hidden=true;const ready=mode==='demo'||(calibrated&&performance.now()-board.at<1200&&!!getPad());show(`<div class="card"><span class="eyebrow">RENNPAAR ${String(round).padStart(2,'0')} · SOLO-ZEITFAHREN</span><h1>SPIELER <em>${player+1}</em></h1><p>Deine neue Strecke: <b>${themes[(round-1)%themes.length].name}</b>.<br>Vollgas durch die Nacht. Enge Kurven. Kein Platz für Fehler.</p>${player===1?`<p>Spieler 1: ${formatResult(results[0])}</p>`:''}${mode==='hardware'?`<p id="readyStatus">${ready?'Hardware bereit.':'Board-Daten und Pro Controller erforderlich.'}</p><div class="actions"><button class="secondary" id="calibrate">NEUTRALSTELLUNG KALIBRIEREN</button></div>`:''}<div class="actions"><button class="primary" id="go">RENNEN STARTEN</button><button class="secondary" id="back">ZUM MENÜ</button></div><p class="help">${mode==='demo'?'Tastatur-Demo · W / ↑ Gas · A/D Lenken':'Hardwaremodus · Board: Antrieb · Stick: Lenkung · Nitro automatisch'}</p></div>`,'center');$('go').onclick=()=>{if(mode==='hardware'&&(!calibrated||performance.now()-board.at>1200||!getPad())){if($('readyStatus'))$('readyStatus').textContent='Bitte Board verbinden, neutral kalibrieren und eine Controller-Taste drücken.';return}startRace()};$('back').onclick=menu;if($('calibrate'))$('calibrate').onclick=()=>{const total=board.tl+board.tr+board.bl+board.br;if(performance.now()-board.at>1200||total<5){$('readyStatus').textContent='Keine belastbaren Board-Daten vorhanden. Stelle dich auf das verbundene Board.';return}board.baseline=(board.tl+board.tr)/total;calibrated=true;$('readyStatus').textContent='Neutralstellung gespeichert. Zum Beschleunigen nach vorne lehnen.';};}
+function startRace(){makeTrack(round*137+player*53);race={z:0,x:0,speed:0,time:0,boost:0,hit:0,countdown:3,finished:false};phase='race';paused=false;$('panel').hidden=true;$('raceHud').hidden=false;$('timer').textContent='00:00.00';$('speed').innerHTML='0<small> KM/H</small>';$('progressFill').style.width='0%';$('item').textContent='PAKET SAMMELN';$('effect').textContent='';$('trackLabel').textContent=`${theme.name} / RENNPAAR ${round}`;$('playerLabel').textContent=`SPIELER ${player+1}`;audioStart();}
 function getPad(){return Array.from(navigator.getGamepads?.()||[]).find(x=>x&&x.connected)||null}
-function useItem(){
- if(phase!=='race'||paused||race.countdown>0||race.nitro<=0)return;
- race.nitro--;race.boost=Math.min(8,race.boost+4);msg('NITRO GEZÜNDET!',1);
+function input(){
+ gamepad=getPad();let steer=0,gas=0;
+ if(mode==='demo'){
+  steer=(keys.has('ArrowRight')||keys.has('KeyD')?1:0)-(keys.has('ArrowLeft')||keys.has('KeyA')?1:0);
+  gas=keys.has('ArrowUp')||keys.has('KeyW')?1:0;
+ }
+ if(gamepad){const axis=gamepad.axes[0]||0;if(Math.abs(axis)>.14)steer=axis}
+ if(mode==='hardware'){
+  const sum=board.tl+board.tr+board.bl+board.br;
+  gas=calibrated&&performance.now()-board.at<1200&&sum>5?Math.max(0,Math.min(1,((board.tl+board.tr)/sum-board.baseline)/.16)):0;
+ }
+ return{steer,gas};
 }
-
-function input(){gamepad=getPad();let steer=0,gas=0,pressed=false;if(mode==='demo'){steer=(keys.has('ArrowRight')||keys.has('KeyD')?1:0)-(keys.has('ArrowLeft')||keys.has('KeyA')?1:0);gas=keys.has('ArrowUp')||keys.has('KeyW')?1:0;pressed=keys.has('Space');}if(gamepad){const axis=gamepad.axes[0]||0;if(Math.abs(axis)>.14)steer=axis;const standard=gamepad.mapping==='standard';pressed=pressed||!!gamepad.buttons[standard?1:0]?.pressed;}if(mode==='hardware'){const sum=board.tl+board.tr+board.bl+board.br;gas=calibrated&&performance.now()-board.at<1200&&sum>5?Math.max(0,Math.min(1,((board.tl+board.tr)/sum-board.baseline)/.16)):0;}if(pressed&&!buttonHeld)useItem();buttonHeld=pressed;return{steer,gas}}
 addEventListener('keydown',e=>{if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();keys.add(e.code);if(e.code==='Escape'&&phase==='race')togglePause()});addEventListener('keyup',e=>keys.delete(e.code));addEventListener('blur',()=>{keys.clear();if(phase==='race'&&!paused)togglePause()});document.addEventListener('visibilitychange',()=>{if(document.hidden&&phase==='race'&&!paused)togglePause()});
 $('pause').onclick=togglePause;
 function togglePause(){paused=!paused;if(paused){show(`<div class="card"><span class="eyebrow">BOXENSTOPP</span><h1>PAUSE.</h1><p>Die Rennzeit steht still.</p><button class="primary" id="resume">WEITERFAHREN</button></div>`,'center');$('resume').onclick=togglePause;}else $('panel').hidden=true;}
 function format(t){let m=Math.floor(t/60),s=(t%60).toFixed(2).padStart(5,'0');return `${String(m).padStart(2,'0')}:${s}`}
 function formatResult(r){return r.finished?format(r.time):`Zeitlimit · ${Math.floor(r.distance/LENGTH*100)} %`}
-function finishRace(finished){results[player]={finished,time:race.time,distance:race.z};phase='result';$('raceHud').hidden=true;if(player===0){player=1;handoff();return}const [a,b]=results;let diff=a.finished!==b.finished?(a.finished?-1:1):a.finished?a.time-b.time:b.distance-a.distance;if(Math.abs(diff)<(a.finished?.01:1)){show(`<div class="card"><span class="eyebrow">FOTOFINISH</span><h1>GLEICHSTAND.</h1><p>Gleiche Leistung. Ihr fahrt beide ein neues Rennpaar, bevor der Schachzug vergeben wird.</p><button class="primary" id="again">NOCH EIN RENNEN</button></div>`,'center');$('again').onclick=nextPair;return}winner=diff<0?0:1;show(`<div class="card"><span class="eyebrow">RENNPAAR ${round} · ERGEBNIS</span><h1>DEIN ZUG,<br><em>SPIELER ${winner+1}.</em></h1><div class="results">${results.map((r,i)=>`<div class="result ${i===winner?'winner':''}">SPIELER ${i+1}<b>${formatResult(r)}</b></div>`).join('')}</div><p>Du spielst jetzt <b>${chess.turn()==='w'?'Weiß':'Schwarz'}</b>. Sobald du das Brett öffnest, laufen die 10 Sekunden.</p><button class="primary" id="openChess">SCHACHBRETT ÖFFNEN</button></div>`,'center');$('openChess').onclick=()=>{phase='chess';chessLeft=10;selected=null;legal=[];drawChess()};}
+function finishRace(finished){results[player]={finished,time:race.time,distance:race.z};phase='result';$('raceHud').hidden=true;if(player===0){player=1;handoff();return}const [a,b]=results;let diff=a.finished!==b.finished?(a.finished?-1:1):a.finished?a.time-b.time:b.distance-a.distance;if(Math.abs(diff)<(a.finished?.01:1)){show(`<div class="card"><span class="eyebrow">FOTOFINISH</span><h1>GLEICHSTAND.</h1><p>Gleiche Leistung. Ihr fahrt beide ein neues Rennpaar, bevor der Schachzug vergeben wird.</p><button class="primary" id="again">NOCH EIN RENNEN</button></div>`,'center');$('again').onclick=nextPair;return}winner=diff<0?0:1;show(`<div class="card"><span class="eyebrow">RENNPAAR ${round} · ERGEBNIS</span><h1>DEIN ZUG,<br><em>SPIELER ${winner+1}.</em></h1><div class="results">${results.map((r,i)=>`<div class="result ${i===winner?'winner':''}">SPIELER ${i+1}<b>${formatResult(r)}</b></div>`).join('')}</div><p>Du spielst jetzt <b>${chess.turn()==='w'?'Weiß':'Schwarz'}</b>. Sobald du das Brett öffnest, laufen die 10 Sekunden.</p><button class="primary" id="openChess">SCHACHBRETT ÖFFNEN</button></div>`,'center');$('openChess').onclick=()=>{phase='chess';chessLeft=10;selected=null;legal=[];drawChess();last=performance.now()};}
 function nextPair(){round++;player=0;results=[];handoff()}
 const symbols={k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
-function drawChess(){show(`<div class="board" role="group" aria-label="Schachbrett">${chess.board().flat().map((p,i)=>{const square='abcdefgh'[i%8]+(8-Math.floor(i/8));return `<button class="square ${(Math.floor(i/8)+i%8)%2?'dark':''} ${p?.color==='w'?'white-piece':''} ${selected===square?'selected':''} ${legal.includes(square)?'legal':''}" data-square="${square}" aria-label="${square}${p?' '+(p.color==='w'?'Weiß':'Schwarz')+' '+({k:'König',q:'Dame',r:'Turm',b:'Läufer',n:'Springer',p:'Bauer'})[p.type]:''}">${p?symbols[p.type]:''}</button>`}).join('')}</div><div class="chess-info"><span class="eyebrow">SPIELER ${winner+1} · ${chess.turn()==='w'?'WEISS':'SCHWARZ'}</span><h2>${chess.isCheck()?'SCHACH!':'MAKE YOUR MOVE.'}</h2><div class="chess-clock" id="chessClock">${chessLeft.toFixed(1)}</div><p>Figur wählen, dann Zielfeld.<br>Ein gültiger Zug, bevor die Zeit abläuft.</p><label class="help">Bauernumwandlung <select id="promotion"><option value="q">Dame</option><option value="r">Turm</option><option value="b">Läufer</option><option value="n">Springer</option></select></label><p id="chessFeedback" aria-live="polite"></p></div>`,'chess');$('promotion').value=promotion;$('promotion').onchange=e=>promotion=e.target.value;document.querySelectorAll('[data-square]').forEach(b=>b.onclick=()=>clickSquare(b.dataset.square));}
-function clickSquare(square){if(phase!=='chess'||chessLeft<=0)return;if(selected&&legal.includes(square)){let move;try{move=chess.move({from:selected,to:square,promotion})}catch{}if(move){if(chess.isCheckmate()){end(`SPIELER ${winner+1} GEWINNT.`,`Schachmatt. Dein Rennsieg wurde zum entscheidenden Zug.`);return}if(chess.isDraw()||chess.isStalemate()){end('UNENTSCHIEDEN.','Das Schachspiel endet remis.');return}phase='move-result';show(`<div class="card"><span class="eyebrow">ZUG GÜLTIG · ${move.san}</span><h1>BACK TO<br><em>THE TRACK.</em></h1><p>Das Brett bleibt stehen. Zwei neue Strecken entscheiden, wer den nächsten Zug mit ${chess.turn()==='w'?'Weiß':'Schwarz'} spielt.</p><button class="primary" id="next">NÄCHSTES RENNPAAR</button></div>`,'center');$('next').onclick=nextPair;return}}const piece=chess.get(square);if(piece&&piece.color===chess.turn()){selected=square;legal=chess.moves({square,verbose:true}).map(m=>m.to);}else{selected=null;legal=[]}drawChess();}
+function drawChess(){
+ const keyboardActive=document.activeElement?.matches?.('[data-square]');
+ const preview=phase==='chess-preview',game=preview?previewChess:chess;
+ if(!chessScene)chessScene=new ChessScene(clickSquare);
+ const spatial=chessScene.available;
+ show(`<div class="chess-visual ${spatial?'has-3d':'fallback-2d'}">
+ <div class="chess-scene" id="chessViewport"></div>
+ <div class="board ${spatial?'accessible-board':''}" role="group" aria-label="Schachbrett: Felder per Tab oder Pfeiltasten auswählen">${game.board().flat().map((p,i)=>{
+ const square='abcdefgh'[i%8]+(8-Math.floor(i/8));return `<button class="square ${(Math.floor(i/8)+i%8)%2?'dark':''} ${p?.color==='w'?'white-piece':''} ${selected===square&&!preview?'selected':''} ${!preview&&legal.includes(square)?'legal':''}" data-square="${square}" aria-label="${square}${p?' '+(p.color==='w'?'Weiß':'Schwarz')+' '+({k:'König',q:'Dame',r:'Turm',b:'Läufer',n:'Springer',p:'Bauer'})[p.type]:''}" ${preview?'disabled':''}>${p?symbols[p.type]:''}</button>`}).join('')}</div>
+ <div class="chess-caption"><span>${spatial?'3D · ECHTES LICHT & SCHATTEN':'2D · WEBGL NICHT VERFÜGBAR'}</span><button class="small" id="rotateBoard" ${!spatial?'hidden':''}>BRETT DREHEN</button></div>
+ </div><aside class="chess-info">
+ <span class="eyebrow">${preview?'DAS SCHACHBRETT':`SPIELER ${winner+1} · ${chess.turn()==='w'?'WEISS':'SCHWARZ'}`}</span>
+ <h2>${preview?'DEIN NÄCHSTER<br>GROSSER ZUG.':chess.isCheck()?'SCHACH!':'DEIN ZUG.'}</h2>
+ ${preview?'<p class="chess-preview-note">Massives Holz. Polierter Stein. Figuren mit Gewicht.</p>':`<div class="chess-clock" id="chessClock">${chessLeft.toFixed(1)}</div><p>Figur und Zielfeld direkt im 3D-Brett anklicken. Ein gültiger Zug stoppt die Uhr.</p>`}
+ ${preview?'<div class="chess-preview-actions"><button class="primary" id="demoMove">BEISPIELZUG ANSEHEN</button><button class="secondary" id="chessBack">ZUM MENÜ</button></div><p id="demoStatus" aria-live="polite">Vorschau ohne Zeitlimit. Dein Duell bleibt unverändert.</p>':`<label class="help">Bauernumwandlung <select id="promotion"><option value="q">Dame</option><option value="r">Turm</option><option value="b">Läufer</option><option value="n">Springer</option></select></label><p id="chessFeedback" aria-live="polite"></p>`}
+ <button class="chess-keyboard small" id="keyboardBoard">${spatial?'FELDER PER TASTATUR':'2D-BRETT AKTIV'}</button>
+ </aside>`,'chess');
+ if(spatial){chessScene.attach($('chessViewport'));chessScene.setBoard(game);chessScene.highlight(preview?null:selected,preview?[]:legal)}
+ $('rotateBoard').onclick=()=>chessScene.rotate();
+ $('keyboardBoard').onclick=()=>{const board=document.querySelector('.chess-visual .board');board.classList.toggle('accessible-board');board.querySelector('button:not(:disabled)')?.focus()};
+ if($('promotion')){$('promotion').value=promotion;$('promotion').onchange=e=>promotion=e.target.value}
+ document.querySelectorAll('[data-square]').forEach((button,index,buttons)=>{
+  button.onclick=()=>clickSquare(button.dataset.square);
+  button.onfocus=()=>{if(spatial&&!preview)chessScene.hover(button.dataset.square)};
+  button.onkeydown=e=>{const direction={ArrowLeft:-1,ArrowRight:1,ArrowUp:-8,ArrowDown:8}[e.code];if(direction){e.preventDefault();buttons[(index+direction+64)%64].focus()}};
+ });
+ if(keyboardActive&&selected)document.querySelector(`[data-square="${selected}"]`)?.focus();
+ $('chessViewport').addEventListener('chess-renderer-lost',()=>{if(phase==='chess'||phase==='chess-preview')drawChess()},{once:true});
+ if(preview){
+  $('chessBack').onclick=menu;
+  $('demoMove').onclick=async()=>{
+   if(chessScene.busy)return;
+   const sequence=['e4','e5','Nf3','Nc6','Bc4','Nf6','d3','Bc5'];
+   if(previewChess.history().length>=sequence.length){previewChess.reset();chessScene.setBoard(previewChess)}
+   const move=previewChess.move(sequence[previewChess.history().length]);
+   $('demoMove').disabled=true;$('chessBack').disabled=true;$('demoStatus').textContent=`${move.san} · Figur in Bewegung …`;
+   try{if(spatial)await chessScene.animateMove(move,previewChess)}finally{if(phase==='chess-preview')drawChess()}
+  };
+ }
+}
+function finishChessMove(move){
+ if(chess.isCheckmate()){end(`SPIELER ${winner+1} GEWINNT.`,`Schachmatt. Dein Rennsieg wurde zum entscheidenden Zug.`);return}
+ if(chess.isDraw()||chess.isStalemate()){end('UNENTSCHIEDEN.','Das Schachspiel endet remis.');return}
+ phase='move-result';show(`<div class="card"><span class="eyebrow">ZUG GÜLTIG · ${move.san}</span><h1>BACK TO<br><em>THE TRACK.</em></h1><p>Das Brett bleibt stehen. Zwei neue Strecken entscheiden, wer den nächsten Zug mit ${chess.turn()==='w'?'Weiß':'Schwarz'} spielt.</p><button class="primary" id="next">NÄCHSTES RENNPAAR</button></div>`,'center');$('next').onclick=nextPair;
+}
+function clickSquare(square){
+ if(phase!=='chess'||chessLeft<=0)return;
+ if(selected&&legal.includes(square)){
+  let move;try{move=chess.move({from:selected,to:square,promotion})}catch{}
+  if(move){
+   selected=null;legal=[];
+   if(chessScene?.available){
+    phase='chess-animating';$('chessFeedback').textContent=`${move.san} · Zug gesetzt. Die Uhr ist angehalten.`;
+    chessScene.animateMove(move,chess).catch(error=>console.warn('Animation übersprungen',error)).then(()=>{if(phase==='chess-animating')finishChessMove(move)});
+   }else finishChessMove(move);
+   return;
+  }
+ }
+ const piece=chess.get(square);
+ if(piece&&piece.color===chess.turn()){selected=square;legal=chess.moves({square,verbose:true}).map(m=>m.to)}else{selected=null;legal=[]}
+ drawChess();
+}
+
 function end(title,description){phase='end';$('raceHud').hidden=true;show(`<div class="card"><span class="eyebrow">DUELL BEENDET · ${round} RENNPAARE</span><h1>${title}</h1><p>${description}</p><button class="primary" id="restart">NEUES DUELL</button></div>`,'center');$('restart').onclick=menu;}
 // Slab broad phase plus continuous rectangle/ellipse contact, including lateral motion.
 // This tests the whole path between frames, so even 20x speed cannot skip a package.
@@ -121,9 +191,12 @@ function tick(dt){
  const control=input();
  if(race.countdown>0){race.countdown-=dt;$('raceMessage').textContent=race.countdown>0?Math.ceil(race.countdown):'GO!';return}
  dt=Math.min(dt,MAXTIME-race.time);
+ // Split precisely at the end of a boost, including on slow frames.
+ if(race.boost>0&&race.boost<dt-1e-8){const boostedTime=race.boost;tick(boostedTime);if(phase==='race')tick(dt-boostedTime);return}
+ const wasBoosted=race.boost>0;let refreshedBoost=false;
  const from={x:race.x,z:carWorldZ()};
  race.time+=dt;
- for(const k of ['boost','hit'])race[k]=Math.max(0,race[k]-dt);
+ race.hit=Math.max(0,race.hit-dt);
  const ratio=race.speed/CRUISE_SPEED;
  race.steer=(race.steer||0)+(control.steer-(race.steer||0))*Math.min(1,dt*9);
  const offroad=Math.abs(race.x)+CAR_HALF_WIDTH>1;
@@ -138,16 +211,21 @@ function tick(dt){
  for(const {o} of contacts){
   o.taken=true;
   if(o.type==='nitro'){
-   race.nitro=Math.min(3,race.nitro+1);msg('SPEEDPAKET +1 NITRO',1);
+   if(race.boost<=0)race.speed*=1.5;
+   race.boost=3;refreshedBoost=true;msg('NITRO · +50 % TEMPO!',1);
   }else{
    race.hit=1.1;race.speed*=.55;msg('TREFFER!',.65);
   }
  }
+ if(wasBoosted&&!refreshedBoost){
+  race.boost=Math.max(0,race.boost-dt);
+  if(race.boost<1e-8){race.boost=0;race.speed/=1.5}
+ }
  $('timer').textContent=format(race.time);
  $('speed').innerHTML=`${Math.min(384,Math.max(0,Math.round(race.speed/BOOST_SPEED*384)))}<small> KM/H</small>`;
  $('progressFill').style.width=`${Math.min(100,to.z/LENGTH*100)}%`;
- $('item').textContent=`NITRO ${race.nitro} / 3`;
- $('effect').textContent=race.boost>0?`FLAMMENBOOST ${race.boost.toFixed(1)} s`:race.nitro>0?'A / LEERTASTE ZÜNDEN':'Speedpakete einsammeln';
+ $('item').textContent=race.boost>0?'SCHUB +50 %':'PAKET SAMMELN';
+ $('effect').textContent=race.boost>0?`FLAMMENBOOST ${race.boost.toFixed(1)} s`:'Automatisch · 3 Sekunden Schub';
  $('raceMessage').textContent=performance.now()<noticeUntil?notice:offroad?'ZURÜCK AUF DIE STRASSE':race.time>MAXTIME-10?`${Math.ceil(MAXTIME-race.time)} SEK.`:'';
  $('gear').textContent=race.speed<10?'N':String(Math.min(6,1+Math.floor(race.speed/(75*SPEED_MULTIPLIER))));
  $('rpmFill').style.width=`${Math.min(100,(race.speed%(75*SPEED_MULTIPLIER))/(75*SPEED_MULTIPLIER)*65+30)}%`;
@@ -308,4 +386,4 @@ function audioStart(){if(!music)return;if(!audio)audio=new AudioContext();audio.
 $('sound').onclick=()=>{music=!music;$('sound').textContent=music?'BEAT AN':'BEAT AUS';if(music)audioStart();else{clearInterval(musicTimer);musicTimer=null;audio?.suspend()}};
 function connectBoard(){ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}`);ws.onmessage=e=>{try{const v=JSON.parse(e.data);if(v.type==='board'&&[v.tl,v.tr,v.bl,v.br].every(Number.isFinite)){Object.assign(board,v,{at:performance.now()})}}catch{}};ws.onclose=()=>setTimeout(connectBoard,2000);ws.onerror=()=>ws.close();}
 function updateStatus(){$('hardware').textContent=mode==='demo'?'TASTATUR-DEMO':'HARDWAREMODUS';$('boardState').textContent=performance.now()-board.at<1200?`BOARD ${calibrated?'KALIBRIERT':'VERBUNDEN'}`:'BOARD OFFLINE';$('controllerState').textContent=getPad()?'CONTROLLER VERBUNDEN':'CONTROLLER OFFLINE'}setInterval(updateStatus,500);connectBoard();menu();
-function frame(now){const elapsed=Math.max(0,(now-last)/1000);last=now;if(phase==='chess')tick(elapsed);else tick(Math.min(elapsed,.05));render(now);requestAnimationFrame(frame)}requestAnimationFrame(frame);
+function frame(now){const elapsed=Math.max(0,(now-last)/1000);last=now;if(phase==='chess')tick(elapsed);else tick(Math.min(elapsed,.05));if(!['chess','chess-preview','chess-animating'].includes(phase))render(now);requestAnimationFrame(frame)}requestAnimationFrame(frame);
